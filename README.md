@@ -23,12 +23,6 @@ root, and the on-chain registry.
 > of the round-3 Falcon reference keygen, checked against every key pair of
 > the round-3 KAT files; we plan to replace it with our own Falcon wrapper.
 
-> [!WARNING]
-> **Demo only: secrets on the command line.** The CLI takes the mnemonic and
-> the BIP39 passphrase as arguments. They end up in
-> shell history and are visible to other processes. Do not use it with a
-> wallet that holds real funds.
-
 ## How it works
 
 ```text
@@ -119,12 +113,13 @@ the wallet and registry addresses, the roots and the self-check progress.
 Example against devnet, with the program deployed at `$PROGRAM_ID`:
 
 ```sh
-M="word1 word2 ... word24"      # demo only, see the warning above
 NET="-u devnet --program-id $PROGRAM_ID"
-solana-pq-key-registry register --mnemonic "$M" $NET --key-file keys.json
+solana-pq-key-registry register --mnemonic ASK $NET --key-file keys.json
 solana-pq-key-registry status   $NET --key-file keys.json    # wallet read from the key file
-solana-pq-key-registry update   --mnemonic "$M" $NET --keys 0x0101=2,0x0201=2 --key-file keys-2.json
-solana-pq-key-registry close    --mnemonic "$M" $NET
+solana-pq-key-registry update   --mnemonic ASK $NET --keys 0x0101=2,0x0201=2 --key-file keys-2.json
+solana-pq-key-registry close    --mnemonic ASK $NET
+# or read the words from a file only you can read (chmod 600):
+# solana-pq-key-registry register --mnemonic ./wallet.mnemonic $NET --key-file keys.json
 ```
 
 ### Which wallet signs
@@ -132,7 +127,36 @@ solana-pq-key-registry close    --mnemonic "$M" $NET
 The PQ keys are derived from the ed25519 seed of the wallet that signs, so
 every address has its own tree.
 
-- With `--mnemonic`, the wallet is derived at `m/44'/501'/<account-index>'/0'`
+### Storing the secret keys
+
+By default the tool stores no secret: every PQ key is derived from the wallet
+seed when needed. To keep the secrets of the derived keys on their own, for
+example to hand one to a signer that must not see the wallet seed, add
+`--secret-dir DIR` to `root`, `self-check`, `register` or `update`. It writes
+one base64 file per derived key, `SCHEME-INDEX.seed`, to `DIR` (created
+owner-only, never overwriting). `--secret-format` (`seed` or `secret-key`) picks what is in it:
+
+- `seed` (the default): the 32 to 96 bytes (by scheme) that the scheme's deterministic key
+  generation takes, the output of the HKDF step in
+  [docs/PROTOCOL.md](docs/PROTOCOL.md). It is small, and it regenerates both
+  the secret key and the public key with any backend that passes the
+  known-answer tests.
+- `secret-key`: the expanded secret key, ready to sign with (`SCHEME-INDEX.sk`). Larger
+  (1281 bytes for FN-DSA-R3-512), but it needs no key generation. For
+  ML-DSA the secret key is the 32-byte seed itself, so `secret-key` and `seed` files
+  hold the same bytes.
+
+```sh
+solana-pq-key-registry root --mnemonic ASK --secret-dir ./pq-secrets --secret-format seed
+```
+
+Each file is a secret: whoever reads it can sign with that key, so keep the
+directory as private as the wallet backup. A file holds one key only, not the
+wallet seed. Imported keys are skipped, as this tool never held them. With
+`register` and `update`, the files are written once the transaction is
+confirmed, like the key file.
+
+- With `--mnemonic ASK|FILE`, the wallet is derived at `m/44'/501'/<account-index>'/0'`
   (default index 0), the path most Solana wallets, such as Phantom, use.
 - With `--keypair <file>`, the wallet is that keypair. Use this for wallets
   without a derivation path, such as those from `solana-keygen new`.
@@ -263,9 +287,8 @@ scripts/demo.sh                                      # end to end on a local val
 - Our own Falcon (FN-DSA-R3) wrapper in place of `tide-fn-dsa`, then
   replacing every RustCrypto PQ dependency. Each replacement must pass
   `kat::check_all` unchanged.
-- Production secret handling: read the mnemonic and BIP39 passphrase from a
-  file, stdin or a prompt instead of argv, and zeroize every copy. (The lock
-  passphrase already comes from a prompt or a private file.)
+- Read secrets from stdin too, for pipelines, and encrypt the secret files
+  that `--secret-dir` writes.
 - Signing through a hardware wallet directly (for example `usb://ledger`) and
   durable nonces, so the offline signature does not race the blockhash.
 

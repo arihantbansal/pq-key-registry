@@ -1,9 +1,8 @@
 //! `solana-pq-key-registry` command line tool.
 //!
-//! DEMO ONLY: secrets (`--mnemonic`, `--bip39-passphrase`) are passed as
+//! Secrets (`--mnemonic`, `--bip39-passphrase`, `--lock-passphrase`) are never
 //! command-line arguments, which leak into shell history and the process
-//! list. A production tool must read them from a file, stdin or a prompt, and
-//! zeroize every copy.
+//! list: each is asked for on the terminal or read from a private file.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -193,8 +192,14 @@ fn register(args: SendArgs) -> Result<(), String> {
     let (nonce, lock) =
         SeedOrPassphrase::new(s.seed.as_ref(), secret.as_ref())?.next(args.lock_nonce);
     let sent = s.client.create(&s.auth(), root, nonce, lock)?;
-    args.keys
-        .finish(sent, Kind::Register, "registered", &c, Some(&nonce))
+    args.keys.finish(
+        sent,
+        Kind::Register,
+        "registered",
+        &c,
+        Some(&nonce),
+        s.seed.as_ref(),
+    )
 }
 
 fn update(
@@ -229,8 +234,14 @@ fn update(
     let sent = s
         .client
         .update(&s.auth(), root, *opened.unlock, nonce, next_lock)?;
-    args.keys
-        .finish(sent, Kind::Update, "updated", &c, Some(&nonce))
+    args.keys.finish(
+        sent,
+        Kind::Update,
+        "updated",
+        &c,
+        Some(&nonce),
+        s.seed.as_ref(),
+    )
 }
 
 fn run(cli: Cli) -> Result<(), String> {
@@ -255,7 +266,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let (address, seed) = args.wallet.identity()?;
             let c = args.checked_commitment(&address, seed.as_ref())?;
             println!("{}", encode_base64(&c.root()));
-            args.write_key_file(&c)
+            args.write_outputs(&c, seed.as_ref())
         }
         Command::SelfCheck { keys, root } => {
             let (address, seed) = keys.wallet.identity()?;
@@ -264,7 +275,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 return Err("rebuilt root does not match expected root".into());
             }
             println!("ok");
-            keys.write_key_file(&c)
+            keys.write_outputs(&c, seed.as_ref())
         }
         Command::Register(args) => register(args),
         Command::Update(args) => update(args),
