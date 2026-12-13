@@ -1,6 +1,7 @@
-//! `register` for a wallet whose seed the tool cannot read: it leaves a
-//! partially signed transaction, `send-signed` completes and sends it. Runs
-//! the real binary against a mock JSON-RPC node.
+//! Shared by the offline signing tests: a mock JSON-RPC node, a fixture with a
+//! wallet whose seed the tool cannot read, and the commands under test.
+
+#![allow(dead_code)]
 
 use {
     base64::{engine::general_purpose::STANDARD as BASE64, Engine},
@@ -27,14 +28,14 @@ use {
 
 /// A JSON-RPC node that answers what the CLI asks of an empty cluster and
 /// records the transactions it is sent.
-struct MockRpc {
-    url: String,
-    node: Arc<Shared>,
+pub struct MockRpc {
+    pub url: String,
+    pub node: Arc<Shared>,
 }
 
-type Shared = (Mutex<Vec<Transaction>>, Mutex<Option<(Pubkey, Vec<u8>)>>);
+pub type Shared = (Mutex<Vec<Transaction>>, Mutex<Option<(Pubkey, Vec<u8>)>>);
 
-fn respond(method: &str, params: &Value, node: &Shared) -> Result<Value, String> {
+pub fn respond(method: &str, params: &Value, node: &Shared) -> Result<Value, String> {
     let (sent, registry) = node;
     let ctx = |value: Value| json!({ "context": { "slot": 1 }, "value": value });
     Ok(match method {
@@ -70,7 +71,7 @@ fn respond(method: &str, params: &Value, node: &Shared) -> Result<Value, String>
     })
 }
 
-fn serve(mut stream: TcpStream, node: &Shared) {
+pub fn serve(mut stream: TcpStream, node: &Shared) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let (header_end, len) = loop {
@@ -117,7 +118,7 @@ fn serve(mut stream: TcpStream, node: &Shared) {
 }
 
 impl MockRpc {
-    fn start() -> Self {
+    pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let node: Arc<Shared> = Arc::default();
@@ -132,16 +133,16 @@ impl MockRpc {
     }
 }
 
-struct Fixture {
-    dir: PathBuf,
-    rpc: MockRpc,
-    program_id: Pubkey,
+pub struct Fixture {
+    pub dir: PathBuf,
+    pub rpc: MockRpc,
+    pub program_id: Pubkey,
     /// Stands in for a hardware wallet: the CLI is given its address only.
-    wallet: Keypair,
+    pub wallet: Keypair,
 }
 
 impl Fixture {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("pq-reg-e2e-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -153,7 +154,7 @@ impl Fixture {
         }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
 
@@ -161,7 +162,7 @@ impl Fixture {
     /// (`key.pk`, `key.sig`); the wallet's keypair is written for `wallet_sign`,
     /// which stands in for the hardware wallet. Both stand-ins live here, not
     /// in the released tool, because the holder's secret key is never needed.
-    fn holder_files(&self) {
+    pub fn holder_files(&self) {
         let backend = RustCryptoBackend;
         let scheme: SchemeId = "0x0101".parse().unwrap();
         let kp = backend
@@ -182,7 +183,7 @@ impl Fixture {
         }
     }
 
-    fn cli(&self, args: &[&str]) -> Output {
+    pub fn cli(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_solana-pq-key-registry"))
             .args(args)
             .args([
@@ -202,7 +203,7 @@ impl Drop for Fixture {
     }
 }
 
-fn text(out: &Output) -> String {
+pub fn text(out: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -211,7 +212,7 @@ fn text(out: &Output) -> String {
 }
 
 /// The value printed after `label` on its line.
-fn field(output: &str, label: &str) -> String {
+pub fn field(output: &str, label: &str) -> String {
     output
         .lines()
         .find_map(|l| l.strip_prefix(label))
@@ -220,14 +221,16 @@ fn field(output: &str, label: &str) -> String {
         .to_string()
 }
 
-fn register(f: &Fixture, key_file: &Path) -> Output {
+/// `register` of the wallet with `extra` arguments, such as `--sign-only`.
+pub fn register(f: &Fixture, key_file: &Path, extra: &[&str]) -> Output {
     let address = f.wallet.pubkey().to_string();
     let import = format!(
         "0x0101:0:{}:{}",
         f.path("key.pk").display(),
         f.path("key.sig").display()
     );
-    f.cli(&[
+    let pass = f.path("pass").display().to_string();
+    let mut args = vec![
         "register",
         "--wallet-address",
         &address,
@@ -236,114 +239,21 @@ fn register(f: &Fixture, key_file: &Path) -> Output {
         "--import-key",
         &import,
         "--lock-passphrase",
-        &f.path("pass").display().to_string(),
+        &pass,
         "--key-file",
         key_file.to_str().unwrap(),
-    ])
+    ];
+    args.extend_from_slice(extra);
+    f.cli(&args)
 }
 
-#[test]
-fn register_without_the_seed_then_send_signed() {
-    let f = Fixture::new("ok");
-    f.holder_files();
-    let key_file = f.path("keys.json");
-
-    // Nothing can be sent: the wallet's signature is missing.
-    let out = register(&f, &key_file);
-    let printed = text(&out);
-    assert!(out.status.success(), "{printed}");
-    assert!(printed.contains("not sent"), "{printed}");
-    assert!(f.rpc.node.0.lock().unwrap().is_empty());
-    // An unsent root has no key file yet, so a rerun is not blocked.
-    assert!(!key_file.exists());
-    assert!(printed.contains("no key file written"), "{printed}");
-    let address = f.wallet.pubkey().to_string();
-    assert!(printed.contains(&format!("  {address}")), "{printed}");
-
-    // The wallet signs the message elsewhere; send-signed completes it.
-    let message = BASE64
-        .decode(field(&printed, "message to sign (base64):"))
-        .unwrap();
-    let transaction = field(&printed, "transaction (base64):");
-    let signature = f.wallet.sign_message(&message).to_string();
-    let out = f.cli(&[
-        "send-signed",
-        "--transaction",
-        &transaction,
-        "--signature",
-        &format!("{address}={signature}"),
-    ]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("sent:"), "{}", text(&out));
-
-    // The node got a transaction signed by the wallet, for the registry
-    // program, with `Create` last.
-    let sent = f.rpc.node.0.lock().unwrap();
-    assert_eq!(sent.len(), 1);
-    let tx = &sent[0];
-    assert_eq!(tx.message_data(), message);
-    assert!(tx.signatures[0].verify(f.wallet.pubkey().as_ref(), &message));
-    let last = tx.message.instructions.last().unwrap();
-    assert_eq!(
-        tx.message.account_keys[usize::from(last.program_id_index)],
-        f.program_id
-    );
-
-    // Registering again, now that nothing blocks it, works the same.
-    let again = register(&f, &key_file);
-    assert!(text(&again).contains("not sent"), "{}", text(&again));
-}
-
-#[test]
-fn send_signed_refuses_a_signature_of_another_key() {
-    let f = Fixture::new("bad");
-    f.holder_files();
-    let printed = text(&register(&f, &f.path("keys.json")));
-    let message = BASE64
-        .decode(field(&printed, "message to sign (base64):"))
-        .unwrap();
-    let transaction = field(&printed, "transaction (base64):");
-    let address = f.wallet.pubkey().to_string();
-
-    let forged = Keypair::new().sign_message(&message).to_string();
-    let out = f.cli(&[
-        "send-signed",
-        "--transaction",
-        &transaction,
-        "--signature",
-        &format!("{address}={forged}"),
-    ]);
-    assert!(!out.status.success());
-    assert!(text(&out).contains("invalid signature"), "{}", text(&out));
-    // Not a required signer.
-    let other = Pubkey::new_unique();
-    let sig = f.wallet.sign_message(&message).to_string();
-    let out = f.cli(&[
-        "send-signed",
-        "--transaction",
-        &transaction,
-        "--signature",
-        &format!("{other}={sig}"),
-    ]);
-    assert!(
-        text(&out).contains("not a required signer"),
-        "{}",
-        text(&out)
-    );
-    assert!(f.rpc.node.0.lock().unwrap().is_empty());
-}
-
-/// An `update` or `close` left unsent contains the current unlock, and says
-/// so; `register` has nothing to warn about.
-#[test]
-fn an_unsent_update_warns_that_it_contains_the_unlock() {
+/// Makes the registry hold the lock of the passphrase in `holder_files`, and
+/// returns its nonce.
+pub fn registered(f: &Fixture) -> [u8; 16] {
     use solana_pq_key_registry_interface::state::{Registry, ACCOUNT_LEN};
     use solana_pq_key_registry_keygen::derive::LockSecret;
 
-    let f = Fixture::new("warn");
-    f.holder_files();
     let address = f.wallet.pubkey();
-    // The registry holds the lock of the passphrase in `holder_files`.
     let nonce = [5u8; 16];
     let secret =
         LockSecret::from_passphrase("correct horse battery staple", &address.to_bytes()).unwrap();
@@ -358,40 +268,44 @@ fn an_unsent_update_warns_that_it_contains_the_unlock() {
     let mut data = vec![0u8; ACCOUNT_LEN];
     reg.pack(&mut data).unwrap();
     *f.rpc.node.1.lock().unwrap() = Some((f.program_id, data));
+    nonce
+}
 
-    let address = address.to_string();
-    let pass = f.path("pass");
-    let update = f.cli(&[
+/// `update` of the wallet to the imported key, with `extra` arguments.
+pub fn update(f: &Fixture, extra: &[&str]) -> Output {
+    let address = f.wallet.pubkey().to_string();
+    let import = format!(
+        "0x0101:0:{}:{}",
+        f.path("key.pk").display(),
+        f.path("key.sig").display()
+    );
+    let pass = f.path("pass").display().to_string();
+    let mut args = vec![
         "update",
         "--wallet-address",
         &address,
         "--keys",
         "0x0101=1",
         "--import-key",
-        &format!(
-            "0x0101:0:{}:{}",
-            f.path("key.pk").display(),
-            f.path("key.sig").display()
-        ),
+        &import,
         "--lock-passphrase",
-        &pass.display().to_string(),
-    ]);
-    let printed = text(&update);
-    assert!(update.status.success(), "{printed}");
-    assert!(printed.contains("not sent"), "{printed}");
-    assert!(printed.contains("contains the current unlock"), "{printed}");
+        &pass,
+    ];
+    args.extend_from_slice(extra);
+    f.cli(&args)
+}
 
-    let close = f.cli(&[
+/// `close` of the wallet, with `extra` arguments.
+pub fn close(f: &Fixture, extra: &[&str]) -> Output {
+    let address = f.wallet.pubkey().to_string();
+    let pass = f.path("pass").display().to_string();
+    let mut args = vec![
         "close",
         "--wallet-address",
         &address,
         "--lock-passphrase",
-        &pass.display().to_string(),
-    ]);
-    assert!(
-        text(&close).contains("contains the current unlock"),
-        "{}",
-        text(&close)
-    );
-    assert!(f.rpc.node.0.lock().unwrap().is_empty());
+        &pass,
+    ];
+    args.extend_from_slice(extra);
+    f.cli(&args)
 }
