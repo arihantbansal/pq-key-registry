@@ -1,11 +1,14 @@
 //! The connection and signers of an on-chain command.
 
 use {
-    crate::chain::{Auth, Client, NetArgs, OfflineArgs, Sent, SignerArgs},
+    crate::{
+        chain::{Auth, Client, NetArgs, OfflineArgs, Sent, SignerArgs},
+        verbose::vprintln,
+    },
     solana_keypair::Keypair,
-    solana_pq_key_registry_cli_common::{keys::KeyArgs, vprintln, wallet::WalletArgs},
+    solana_pq_key_registry_cli_common::{keys::KeyArgs, wallet::WalletArgs},
     solana_pq_key_registry_interface::lock::LockNonce,
-    solana_pq_key_registry_keygen::{derive::WalletSeed, keyfile::encode_base64, tree::Commitment},
+    solana_pq_key_registry_keys::{derive::WalletSeed, keyfile::encode_base64, tree::Commitment},
     solana_pubkey::Pubkey,
 };
 
@@ -137,13 +140,13 @@ pub(crate) fn finish(
     if keys.key_file.is_some() {
         println!(
             "no key file written: the root is not registered yet. After the transaction \
-             is sent, rebuild it with `solana-pq-keygen root --key-file` and the same keys"
+             is sent, rebuild it with `solana-pq-keys root --key-file` and the same keys"
         );
     }
     if keys.secret_dir.is_some() {
         println!(
             "no secret files written: the root is not registered yet. After the transaction \
-             is sent, write them with `solana-pq-keygen root --secret-dir` and the same keys"
+             is sent, write them with `solana-pq-keys root --secret-dir` and the same keys"
         );
     }
     Ok(())

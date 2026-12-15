@@ -1,10 +1,10 @@
 //! The keys a command commits, and the key file.
 
 use {
-    crate::{import::ImportSpec, veprintln, wallet::WalletArgs},
+    crate::{import::ImportSpec, wallet::WalletArgs},
     clap::{Args, ValueEnum},
     solana_pq_key_registry_interface::scheme::SchemeId,
-    solana_pq_key_registry_keygen::{
+    solana_pq_key_registry_keys::{
         backend::{RustCryptoBackend, SignatureBackend},
         derive::WalletSeed,
         kat,
@@ -81,25 +81,30 @@ pub struct KeyArgs {
 
 impl KeyArgs {
     /// The only way this tool produces a root: derive and self-check every
-    /// key of the wallet of `seed`. Fails first if the key file to write
-    /// exists already, so that is found before anything is sent; the caller
-    /// writes it with [`Self::write_key_file`] once the root is in use.
+    /// key of the wallet of `seed`. Fails first if the key file or the secret
+    /// directory to write exists already, so that is found before anything is
+    /// sent; the caller writes them with [`Self::write_outputs`] once the root
+    /// is in use. With `verbose` it prints the self-check progress.
     pub fn checked_commitment(
         &self,
         address: &Pubkey,
         seed: Option<&WalletSeed>,
+        verbose: bool,
     ) -> Result<Commitment, String> {
         if let Some(path) = self.key_file.as_ref().filter(|p| p.exists()) {
             return Err(format!("{}: key file exists already", path.display()));
         }
-        for path in self.secret_files(&self.committed_names()?) {
-            if path.exists() {
-                return Err(format!("{}: secret file exists already", path.display()));
-            }
+        if let Some(dir) = self.secret_dir.as_ref().filter(|d| d.exists()) {
+            return Err(format!(
+                "{}: secret directory exists already",
+                dir.display()
+            ));
         }
         let schemes: Vec<SchemeId> = self.keys.entries().map(|(s, _)| s).collect();
         kat::check(&RustCryptoBackend, &schemes).map_err(|e| e.to_string())?;
-        veprintln!("self-checking {} keys ({})...", self.keys.len(), self.keys);
+        if verbose {
+            eprintln!("self-checking {} keys ({})...", self.keys.len(), self.keys);
+        }
         let start = Instant::now();
         let imported = self
             .import_keys
@@ -114,7 +119,9 @@ impl KeyArgs {
             &imported,
         )
         .map_err(|e| format!("self-check failed: {e}"))?;
-        veprintln!("self-check ok ({:.2?})", start.elapsed());
+        if verbose {
+            eprintln!("self-check ok ({:.2?})", start.elapsed());
+        }
         Ok(c)
     }
 
@@ -202,7 +209,7 @@ impl KeyArgs {
         // The key file is as sensitive as a wallet backup: owner-only.
         create_private(path, KeyFile::from_commitment(c).to_json().as_bytes()).map_err(|e| {
             format!(
-                "{}: {e}. Rebuild it with `solana-pq-keygen root --key-file`.",
+                "{}: {e}. Rebuild it with `solana-pq-keys root --key-file`.",
                 path.display()
             )
         })?;
@@ -213,7 +220,7 @@ impl KeyArgs {
 
 /// Creates `path` readable by its owner only and writes `bytes`. Never
 /// overwrites.
-fn create_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn create_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -223,7 +230,7 @@ fn create_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use {super::*, clap::Parser, solana_pq_key_registry_keygen::keyfile::decode_base64};
+    use {super::*, clap::Parser, solana_pq_key_registry_keys::keyfile::decode_base64};
 
     #[derive(Parser)]
     struct Cli {
@@ -265,7 +272,9 @@ mod tests {
         };
         let run = |args: &KeyArgs| {
             let (address, seed) = args.wallet.identity().unwrap();
-            let c = args.checked_commitment(&address, seed.as_ref()).unwrap();
+            let c = args
+                .checked_commitment(&address, seed.as_ref(), false)
+                .unwrap();
             args.write_outputs(&c, seed.as_ref()).unwrap();
             c
         };
@@ -295,7 +304,7 @@ mod tests {
         let again = args("seed", "seeds");
         let (address, seed) = again.wallet.identity().unwrap();
         assert!(again
-            .checked_commitment(&address, seed.as_ref())
+            .checked_commitment(&address, seed.as_ref(), false)
             .err()
             .is_some_and(|e| e.contains("exists already")));
         let _ = fs::remove_dir_all(&base);

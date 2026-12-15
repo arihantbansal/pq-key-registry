@@ -115,7 +115,7 @@ generation:
 ### Known answers
 
 Keygen output must never change for an existing ID. An implementation's
-keygen must reproduce these vectors ([`clients/keygen/kat/`](../clients/keygen/kat))
+keygen must reproduce these vectors ([`clients/keys/kat/`](../clients/keys/kat))
 unchanged:
 
 - ML-DSA and SLH-DSA: NIST ACVP keyGen vectors, two per parameter set.
@@ -480,6 +480,14 @@ and lock. `Close` reveals the current `unlock`.
   another device, already contains its unlock: a client must say so, and
   the unlock is as exposed as if it had been broadcast once the transaction
   is shown or stored anywhere others can read it.
+- Known limitation: the unlock is a bearer secret. The program stores only
+  `lock`, a hash of the unlock, so it cannot check that an unlock was made
+  for a particular `new_root` or `next_lock`. Anyone who reads an unlock from
+  a broadcast `Update` or `Close` and can sign as the wallet could reuse it
+  in a transaction of their own. That takes a forged ed25519 signature, so
+  the registry must not be used once ed25519 is suspected to be forgeable:
+  register and update while it is not, and stop sending `Update` and `Close`
+  as soon as forgery is plausible.
 - Cost: 48 bytes in the account and one SHA-256 per `Update` or `Close`. The
   chain verifies no PQ signature.
 
@@ -566,7 +574,7 @@ The first byte is the discriminator; the remaining fields are fixed-layout.
   with `AlreadyInitialized` if the wallet already has a registry.
 
   ```text
-  1. System Program Transfer   payer → registry PDA, rent-exempt minimum
+  1. System Program Transfer   payer → registry PDA, the rent-exempt minimum minus what it holds
   2. Registry Create           [s] wallet, [w] registry, system_program; root, lock_nonce, lock
   ```
 - **`Update`** checks that `H(tag(lock) ‖ unlock)` equals the stored lock,
@@ -586,13 +594,19 @@ A PDA signs only through CPI, so PDAs may not register. `Update`
 and `Close` also check that the registry is owned by the program, is
 initialized, belongs to the signing wallet and sits at its PDA.
 
-Errors are `ProgramError::Custom(code)`:
+Program-specific errors are `ProgramError::Custom(code)`. Malformed
+instructions or accounts fail with the standard errors instead:
+`InvalidInstructionData`, `NotEnoughAccountKeys`, `MissingRequiredSignature`
+(the wallet is not a signer), `InvalidArgument` (the registry, or the
+destination of `Close`, is not writable), `IllegalOwner` and
+`InvalidAccountData`.
+
 
 | Code | Error | Meaning |
 |---|---|---|
 | 0 | `InvalidRegistryAddress` | The registry is not at `[b"registry", wallet]`. |
 | 1 | `AlreadyInitialized` | `Create` on a wallet that already has a registry. |
-| 2 | `Uninitialized` | `Update` or `Close` on a wallet with no registry. |
+| 2 | `Uninitialized` | `Update` or `Close` on a registry account owned by the System Program, so no registry exists. A program-owned account that is not an initialized registry fails with `InvalidAccountData`, and one owned by another program with `IllegalOwner`. |
 | 3 | `ZeroRoot` | The root is all zeros. |
 | 4 | `WalletMismatch` | The registry belongs to a different wallet. |
 | 5 | `InvalidDestination` | `Close` into the registry itself. |

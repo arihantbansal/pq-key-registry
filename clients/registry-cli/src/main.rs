@@ -1,6 +1,8 @@
 //! `solana-pq-key-registry` command line tool: the on-chain commands. Key
-//! generation and the offline checks are in `solana-pq-keygen`, which never
+//! generation and the offline checks are in `solana-pq-keys`, which never
 //! talks to the network.
+
+mod verbose;
 
 mod chain;
 mod lock;
@@ -10,10 +12,10 @@ use {
     chain::{Client, NetArgs, SignerArgs},
     clap::{Args, Parser, Subcommand},
     solana_pq_key_registry_cli_common::{
-        keys::KeyArgs, parse_root, read_key_file, set_verbose, vprintln, wallet::WalletArgs,
+        keys::KeyArgs, parse_root, read_key_file, wallet::WalletArgs,
     },
     solana_pq_key_registry_interface::{lock::LockNonce, merkle::Hash32},
-    solana_pq_key_registry_keygen::keyfile::{decode_base64, encode_base64},
+    solana_pq_key_registry_keys::keyfile::{decode_base64, encode_base64},
     solana_pubkey::Pubkey,
     std::{path::PathBuf, process::ExitCode},
 };
@@ -21,13 +23,14 @@ use {
 use crate::{
     lock::{LockArgs, NewLockArgs, SeedOrPassphrase},
     session::{finish, report, Kind, Session},
+    verbose::vprintln,
 };
 
 #[derive(Parser)]
 #[command(
     version,
     about = "Post-quantum key registry: register, update, close and look up a wallet's root. \
-Key generation and offline checks are in `solana-pq-keygen`"
+Key generation and offline checks are in `solana-pq-keys`"
 )]
 struct Cli {
     /// Also print the wallet and registry addresses, the roots and the
@@ -124,7 +127,9 @@ fn register(args: SendArgs) -> Result<(), String> {
             encode_base64(&reg.root)
         ));
     }
-    let c = args.keys.checked_commitment(&s.wallet, s.seed.as_ref())?;
+    let c = args
+        .keys
+        .checked_commitment(&s.wallet, s.seed.as_ref(), verbose::is_verbose())?;
     let root = c.root();
     vprintln!("root:     {}", encode_base64(&root));
     vprintln!("keys:     {}", args.keys.keys);
@@ -155,7 +160,9 @@ fn update(
         .fetch(&s.wallet)?
         .ok_or("not registered; use `register`")?;
     let opened = args.lock.open(&s, &current)?;
-    let c = args.keys.checked_commitment(&s.wallet, s.seed.as_ref())?;
+    let c = args
+        .keys
+        .checked_commitment(&s.wallet, s.seed.as_ref(), verbose::is_verbose())?;
     let root = c.root();
     vprintln!("old root: {}", encode_base64(&current.root));
     vprintln!("new root: {}", encode_base64(&root));
@@ -261,7 +268,7 @@ fn run(cli: Cli) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    set_verbose(cli.verbose);
+    verbose::set(cli.verbose);
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -1,18 +1,15 @@
 //! The update lock: derived from the wallet seed or a passphrase.
 
 use {
-    crate::session::Session,
+    crate::{session::Session, verbose::veprintln},
     clap::Args,
-    solana_pq_key_registry_cli_common::{
-        secret::{read_line_secret, PassphraseArg},
-        veprintln,
-    },
+    solana_pq_key_registry_cli_common::secret::{read_line_secret, PassphraseArg},
     solana_pq_key_registry_interface::{
         lock::{lock_of, LockNonce},
         merkle::Hash32,
         state::Registry,
     },
-    solana_pq_key_registry_keygen::derive::{new_lock_nonce, LockSecret, WalletSeed},
+    solana_pq_key_registry_keys::derive::{new_lock_nonce, LockSecret, WalletSeed},
     solana_pubkey::Pubkey,
     zeroize::Zeroizing,
 };
