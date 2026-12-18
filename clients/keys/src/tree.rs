@@ -4,7 +4,10 @@ use {
     crate::{backend::SignatureBackend, derive::WalletSeed, keyset::KeySet, Error},
     solana_hash::Hash,
     solana_pq_key_registry_interface::{
-        merkle::{leaf_hash, node_hash, public_key_hash, registered_root, MerkleProof, EMPTY_LEAF},
+        merkle::{
+            compress_proof, leaf_hash, node_hash, public_key_hash, registered_root,
+            CompactMerkleProof, MerkleProof, EMPTY_LEAF,
+        },
         scheme::{SchemeId, NUM_LEAVES, TREE_HEIGHT},
     },
 };
@@ -90,6 +93,18 @@ impl Commitment {
     /// The root to register: binds the wallet, the key set and the tree.
     pub fn root(&self) -> Hash {
         root_of(&self.wallet, &self.key_set, &self.tree)
+    }
+
+    /// The compact proof of `(scheme, key_index)`: its full proof without
+    /// the siblings the key set implies are empty. `None` if the key set
+    /// does not commit to that key.
+    pub fn compact_proof(&self, scheme: SchemeId, key_index: u16) -> Option<CompactMerkleProof> {
+        let leaf_index = self.key_set.leaf_index(scheme, key_index)?;
+        compress_proof(
+            &self.key_set.encoded(),
+            leaf_index,
+            &self.tree.proof(leaf_index),
+        )
     }
 }
 
@@ -193,9 +208,77 @@ pub fn checked_commitment_with(
 #[cfg(test)]
 mod tests {
     use {
-        super::*, crate::test_util::MockBackend,
-        solana_pq_key_registry_interface::merkle::verify_key,
+        super::*,
+        crate::test_util::MockBackend,
+        solana_pq_key_registry_interface::merkle::{
+            compact_proof_len, tree_root_from_compact_proof, verify_key, verify_key_compact,
+        },
     };
+
+    /// Every key of `c` verifies with its compact proof exactly as with its
+    /// full proof, against the same registered root, and its compact proof
+    /// rebuilds the same tree root.
+    fn check_compact_proofs(c: &Commitment) {
+        let root = c.root();
+        let encoded = c.key_set.encoded();
+        for key in &c.keys {
+            let pk = public_key_hash(&key.public_key);
+            let full = c.tree.proof(key.leaf_index);
+            let compact = c.compact_proof(key.scheme, key.key_index).unwrap();
+            let compact = compact.as_slice();
+            assert_eq!(
+                compact.len(),
+                compact_proof_len(&encoded, key.leaf_index).unwrap()
+            );
+            assert_eq!(
+                tree_root_from_compact_proof(
+                    &encoded,
+                    &c.tree.leaf(key.leaf_index),
+                    key.leaf_index,
+                    compact
+                ),
+                Some(c.tree.tree_root())
+            );
+            let (s, k) = (key.scheme, key.key_index);
+            assert!(verify_key(&root, &c.wallet, &encoded, s, k, &pk, &full));
+            assert!(verify_key_compact(
+                &root, &c.wallet, &encoded, s, k, &pk, compact
+            ));
+            // Bound to the wallet, as the full proof is.
+            assert!(!verify_key_compact(
+                &root, &[1; 32], &encoded, s, k, &pk, compact
+            ));
+        }
+        let (scheme, n) = c.key_set.entries().last().unwrap();
+        assert!(c.compact_proof(scheme, u16::from(n)).is_none());
+    }
+
+    #[test]
+    fn compact_proofs_match_full_proofs() {
+        let wallet = WalletSeed::new([42; 32]);
+        for set in [
+            KeySet::default(),
+            KeySet::uniform(&SchemeId::ALL, 2).unwrap(),
+            "0x0101=1".parse().unwrap(),
+            "0x0101=5,0x0201=4,0x0301=3".parse().unwrap(),
+            "0x0101=32".parse().unwrap(),
+        ] {
+            check_compact_proofs(&checked_commitment(&MockBackend, &wallet, &set).unwrap());
+        }
+        // The default key set: 2, 2 and 1 siblings instead of 5 each.
+        let c = checked_commitment(&MockBackend, &wallet, &KeySet::default()).unwrap();
+        let lens: Vec<_> = c
+            .keys
+            .iter()
+            .map(|k| {
+                c.compact_proof(k.scheme, k.key_index)
+                    .unwrap()
+                    .as_slice()
+                    .len()
+            })
+            .collect();
+        assert_eq!(lens, [2, 2, 1]);
+    }
 
     #[test]
     fn proofs_and_wallet_separation() {
@@ -280,6 +363,7 @@ mod tests {
         let set = KeySet::default();
         let c = checked_commitment(&RustCryptoBackend, &wallet, &set).unwrap();
         assert_eq!(c.keys.len(), 3);
+        check_compact_proofs(&c);
         assert_ne!(
             checked_commitment(&RustCryptoBackend, &WalletSeed::new([8; 32]), &set)
                 .unwrap()

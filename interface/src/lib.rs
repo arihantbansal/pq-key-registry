@@ -9,7 +9,8 @@
 //!
 //! - [`scheme`]: signature scheme identifiers and tree dimensions.
 //! - [`key_set`]: the encoded key set the registered root commits to.
-//! - [`merkle`]: leaf/node/root hashing and key verification.
+//! - [`merkle`]: leaf/node/root hashing and key verification, with full or
+//!   compact proofs.
 //! - [`lock`]: the update lock that guards `Update` and `Close`.
 //! - [`state`]: the registry account layout.
 //! - [`instruction`]: instruction encoding and, with `alloc`, builders.
